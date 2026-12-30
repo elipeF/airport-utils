@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
 
 concurrency:
@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   refresh-mapping:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -22,15 +23,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: '.nvmrc'
-          cache: 'npm'
+          package-manager-cache: false
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Generate updated mapping
         run: npm run update:mapping
@@ -38,10 +40,22 @@ jobs:
       - name: Validate updated mapping
         run: npm test
 
+      - name: Record the validated tree with only generated changes
+        id: validated
+        env:
+          GIT_INDEX_FILE: ${{ runner.temp }}/mapping-index
+        run: |
+          git read-tree HEAD
+          git add -- src/mapping/geo.ts src/mapping/timezones.ts
+          echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
+
       - name: Create or update PR
+        id: mapping
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
-          token: ${{ secrets.BOT_MAINTAINER_TOKEN != '' && secrets.BOT_MAINTAINER_TOKEN || secrets.GITHUB_TOKEN }}
+          # A maintainer token lets the PR trigger CI without manual workflow approval.
+          token: ${{ secrets.BOT_MAINTAINER_TOKEN }}
+          base: main
           commit-message: 'chore(mapping): daily update of mapping files'
           branch: chore/mapping-auto
           title: 'chore(mapping): daily update of mapping files'
@@ -51,3 +65,18 @@ jobs:
           add-paths: |
             src/mapping/geo.ts
             src/mapping/timezones.ts
+
+      - name: Review the exact generated commit as GitHub Actions
+        if: steps.mapping.outputs.pull-request-number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.mapping.outputs.pull-request-number }}
+          HEAD_SHA: ${{ steps.mapping.outputs.pull-request-head-sha }}
+          VALIDATED_TREE: ${{ steps.validated.outputs.tree }}
+        with:
+          script: |
+            const { reviewMapping } = require('./scripts/maintainPrs.cjs');
+            await reviewMapping({
+              github, context, number: Number(process.env.PR_NUMBER),
+              sha: process.env.HEAD_SHA, tree: process.env.VALIDATED_TREE
+            });

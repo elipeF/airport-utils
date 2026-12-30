@@ -22,85 +22,29 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository))
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'pull_request' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Maintain trusted bot PRs without checking out PR code
+      # For workflow_run, github.sha belongs to main. Never load code from the PR.
+      - name: Load maintenance script from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/maintainPrs.cjs
+
+      - name: Maintain trusted updates after CI
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           GH_TOKEN: ${{ secrets.BOT_MAINTAINER_TOKEN }}
         with:
           script: |
-            const { owner, repo } = context.repo;
-            const fullName = `${owner}/${repo}`;
-            const trigger = context.payload.workflow_run;
-            const { pulls, actions, repos } = github.rest;
-            const open = await github.paginate(pulls.list, {
-              owner, repo, state: 'open', base: 'main', per_page: 100
-            });
-
-            for (const pr of open) {
-              const { number, user, head, base } = pr;
-              const trusted =
-                (user.login === 'dependabot[bot]' && head.ref.startsWith('dependabot/')) ||
-                (user.login === 'github-actions[bot]' && head.ref === 'chore/mapping-auto');
-              if (!trusted || pr.draft || head.repo?.full_name !== fullName) continue;
-              if (trigger && trigger.head_sha !== head.sha) continue;
-
-              // Scheduled and manual runs must check the same CI result as workflow_run.
-              const { data } = await actions.listWorkflowRuns({
-                owner, repo, workflow_id: 'ci.yml', event: 'pull_request',
-                head_sha: head.sha, per_page: 1
-              });
-              const run = data.workflow_runs[0];
-              if (run?.head_repository?.full_name !== fullName ||
-                  !run.pull_requests.some(p => p.number === number && p.head.sha === head.sha)) continue;
-
-              // A merge with GITHUB_TOKEN would suppress push CI and the subsequent release.
-              if (!process.env.GH_TOKEN) {
-                core.setFailed('Set BOT_MAINTAINER_TOKEN to maintain bot PRs and trigger push CI.');
-                return;
-              }
-              const maintainer = getOctokit(process.env.GH_TOKEN);
-              const { viewer } = await maintainer.graphql('query { viewer { login } }');
-              if (run.actor?.login !== user.login && run.actor?.login !== viewer.login) continue;
-
-              const target = { owner, repo, pull_number: number };
-              const { data: comparison } = await repos.compareCommitsWithBasehead({
-                owner, repo, basehead: `${base.sha}...${head.sha}`, per_page: 1
-              });
-              if (comparison.behind_by > 0) {
-                try {
-                  await maintainer.rest.pulls.updateBranch({ ...target, expected_head_sha: head.sha });
-                  core.info(`Updating PR #${number}. Waiting for CI on the new head.`);
-                } catch (error) {
-                  if (error.status !== 422) throw error;
-                  core.warning(`Cannot update PR #${number}: ${error.message}`);
-                }
-                continue;
-              }
-
-              if (run.conclusion !== 'success') continue;
-
-              if (viewer.login !== user.login) {
-                const reviews = await github.paginate(pulls.listReviews, { ...target, per_page: 100 });
-                const latest = reviews.findLast(r => r.user?.login === viewer.login &&
-                  ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(r.state));
-                if (latest?.state === 'CHANGES_REQUESTED') continue;
-                if (latest?.state !== 'APPROVED' || latest.commit_id !== head.sha) {
-                  await maintainer.rest.pulls.createReview({
-                    ...target, event: 'APPROVE', commit_id: head.sha
-                  });
-                }
-              }
-
-              if (!pr.auto_merge) {
-                await exec.exec('gh', [
-                  'pr', 'merge', String(number), '--repo', fullName,
-                  '--auto', '--squash', '--match-head-commit', head.sha
-                ]);
-              }
-            }
+            if (!process.env.GH_TOKEN) return core.setFailed('BOT_MAINTAINER_TOKEN is required');
+            const maintainer = getOctokit(process.env.GH_TOKEN);
+            const { maintain } = require('./scripts/maintainPrs.cjs');
+            await maintain({ github, context, core, maintainer });
