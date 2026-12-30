@@ -143,13 +143,31 @@ provide the Rust-backed build, lint, and formatting layers.
 
 ## CI & Release
 
-- **ci.yml**: build & test on push/PR
-- **update-mapping.yml**: daily at 00:00 UTC, updates mapping, builds & tests, auto-commit
-- **publish.yml**: after successful `main` CI, builds, tests, and runs semantic-release
-- Semantic-release publishes through npm trusted publishing with GitHub Actions OIDC
+CI checks pull requests and pushes to `main` on Node 22, 24 and 26. Local development
+defaults to Node 24. Publishing uses Node 26.13+ and GitHub OIDC after successful
+`main` CI. Configure npm trusted publishing for `elipeF/airport-utils` and
+`publish.yml`. No long-lived npm token is required.
 
-The npm package must trust the `elipeF/airport-utils` repository and `publish.yml` workflow in its
-Trusted Publisher settings. No long-lived npm publish token is required.
+### Automated updates
+
+- Dependabot groups npm and GitHub Actions version updates weekly. Enable Dependabot
+  security updates separately in GitHub settings for fixes between scheduled runs.
+- At 00:00 UTC each day, the mapping workflow regenerates and tests both datasets.
+  When data changes, it opens or refreshes `chore/mapping-auto`. GitHub Actions
+  reviews the PR only if its commit matches the validated tree and base.
+- After successful CI, maintenance checks the PR origin, changed files, reviews and
+  commit SHA before squashing. A push to `main` triggers another check after CI.
+  Maintenance also runs every four hours and on manual dispatch. Behind dependency
+  branches are updated and tested again. Stale data is regenerated on the next daily run.
+- A mapping merge uses `chore(mapping)` to trigger a patch release. Routine development
+  dependency updates do not trigger a new npm version.
+
+Set the repository secret `BOT_MAINTAINER_TOKEN` to a maintainer token scoped to this
+repository with permission to update branches, manage PRs and merge workflow updates.
+Allow GitHub Actions to create and approve pull requests. The maintainer account opens
+mapping PRs and handles merges so that PR and push CI run. Keep the review identity
+separate from the author. A failed check, requested changes or a branch conflict
+requires resolution before merging.
 
 ## License
 
