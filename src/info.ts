@@ -17,10 +17,10 @@ export interface AirportInfo {
 
 /** @throws UnknownAirportError */
 export function getAirportInfo(iata: string): AirportInfo {
-  const tz = timezones[iata];
-  const g = geo[iata];
-  if (!tz || !g) throw new UnknownAirportError(iata);
-  return { timezone: tz, ...g };
+  if (!Object.hasOwn(timezones, iata) || !Object.hasOwn(geo, iata)) {
+    throw new UnknownAirportError(iata);
+  }
+  return { timezone: timezones[iata], ...geo[iata] };
 }
 
 export interface Airport extends AirportInfo {
