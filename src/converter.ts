@@ -58,7 +58,7 @@ function localPartsToNaiveUtcMs(parts: LocalDateTimeParts): number {
   return Date.UTC(year, month, day, hour, minute, second);
 }
 
-function resolveUtcMs(localNaiveMs: number, timeZone: string): number {
+function resolveUtcMs(localNaiveMs: number, timeZone: string): number | undefined {
   let utcMs = localNaiveMs;
   for (let i = 0; i < 4; i++) {
     const offsetMinutes = tzOffset(timeZone, new Date(utcMs));
@@ -71,7 +71,22 @@ function resolveUtcMs(localNaiveMs: number, timeZone: string): number {
     utcMs = nextUtcMs;
   }
 
-  return utcMs;
+  return undefined;
+}
+
+// tzScan reports the first hourly sample with the new offset. Locate the
+// first second with that offset, including changes between whole UTC hours.
+function transitionMs(timeZone: string, date: Date, newOffset: number): number {
+  if (tzOffset(timeZone, new Date(date.getTime() - 1000)) !== newOffset) return date.getTime();
+
+  let high = date.getTime() / 1000;
+  let low = high - 3600;
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (tzOffset(timeZone, new Date(mid * 1000)) === newOffset) high = mid;
+    else low = mid;
+  }
+  return high * 1000;
 }
 
 function getInvalidLocalIntervals(timeZone: string, year: number): InvalidLocalInterval[] {
@@ -87,17 +102,12 @@ function getInvalidLocalIntervals(timeZone: string, year: number): InvalidLocalI
   });
 
   const intervals = transitions
-    .map((transition) => {
-      const previousOffset = transition.offset - transition.change;
-      if (transition.change < 0) {
-        return {
-          start: transition.date.getTime() + transition.offset * 60_000,
-          end: transition.date.getTime() + previousOffset * 60_000
-        };
-      }
+    .map(({ date, offset, change }) => {
+      const at = transitionMs(timeZone, date, offset);
+      const previousOffset = offset - change;
       return {
-        start: transition.date.getTime() + previousOffset * 60_000,
-        end: transition.date.getTime() + transition.offset * 60_000
+        start: at + Math.min(previousOffset, offset) * 60_000,
+        end: at + Math.max(previousOffset, offset) * 60_000
       };
     })
     .filter((interval) => interval.end > yearStart && interval.start < yearEnd);
@@ -128,14 +138,14 @@ function toUtcIso(
   const parts = parseLocalIsoStrict(localIso);
   const [year] = parts;
   const localNaiveMs = localPartsToNaiveUtcMs(parts);
-  assertResolvableLocalTime(localIso, timeZone, year, localNaiveMs);
-
-  let utcMs: number;
+  let utcMs: number | undefined;
   try {
     utcMs = resolveUtcMs(localNaiveMs, timeZone);
   } catch (err) {
     throw onTimeZoneError(err);
   }
+  if (utcMs === undefined) throw new InvalidTimestampError(localIso);
+  assertResolvableLocalTime(localIso, timeZone, year, localNaiveMs);
 
   // Strip ".000" from the ISO string
   return new Date(utcMs).toISOString().replace('.000Z', 'Z');
@@ -146,10 +156,9 @@ function toUtcIso(
  * Always emits "YYYY-MM-DDTHH:mm:ssZ" (no milliseconds).
  */
 export function convertToUTC(localIso: string, iata: string): string {
-  const tz = timezones[iata];
-  if (!tz) throw new UnknownAirportError(iata);
+  if (!Object.hasOwn(timezones, iata)) throw new UnknownAirportError(iata);
 
-  return toUtcIso(localIso, tz, () => new InvalidTimestampError(localIso));
+  return toUtcIso(localIso, timezones[iata], () => new InvalidTimestampError(localIso));
 }
 
 /**

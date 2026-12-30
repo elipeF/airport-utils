@@ -27,7 +27,10 @@ describe('getAirportInfo', () => {
     expect(all[0]).toHaveProperty('continent');
   });
 
-  it('throws UnknownAirportError for missing IATA', () => {
-    expect(() => getAirportInfo(invalidIata)).toThrow(UnknownAirportError);
-  });
+  it.each([invalidIata, 'constructor', 'toString', '__proto__'])(
+    'throws UnknownAirportError for %s',
+    (iata) => {
+      expect(() => getAirportInfo(iata)).toThrow(UnknownAirportError);
+    }
+  );
 });

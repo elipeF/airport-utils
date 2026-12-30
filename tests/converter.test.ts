@@ -3,33 +3,32 @@ import { convertToUTC, convertLocalToUTCByZone } from '../src/converter';
 import { UnknownAirportError, InvalidTimestampError, UnknownTimezoneError } from '../src/errors';
 import { getInvalidIata } from './helpers';
 
-const realDateFnsTz = await vi.importActual<typeof dateFnsTz>('@date-fns/tz');
-
 vi.mock('@date-fns/tz', async () => {
   const actual = await vi.importActual<typeof dateFnsTz>('@date-fns/tz');
   return {
     ...actual,
-    tzOffset: vi.fn(actual.tzOffset),
-    tzScan: vi.fn(actual.tzScan)
+    tzOffset: vi.fn(actual.tzOffset)
   };
 });
 
 const invalidIata = getInvalidIata();
 const tzOffsetMock = vi.mocked(dateFnsTz.tzOffset);
 
-describe('convertToUTC', () => {
-  beforeEach(() => {
-    tzOffsetMock.mockReset();
-    tzOffsetMock.mockImplementation(realDateFnsTz.tzOffset);
-  });
+beforeEach(() => {
+  tzOffsetMock.mockReset();
+});
 
+describe('convertToUTC', () => {
   it('converts JFK local time (UTC–4 in May) correctly', () => {
     expect(convertToUTC('2025-05-02T14:30', 'JFK')).toBe('2025-05-02T18:30:00Z');
   });
 
-  it('throws UnknownAirportError for bad IATA', () => {
-    expect(() => convertToUTC('2025-05-02T14:30', invalidIata)).toThrow(UnknownAirportError);
-  });
+  it.each([invalidIata, 'constructor', 'toString', '__proto__'])(
+    'throws UnknownAirportError for %s',
+    (iata) => {
+      expect(() => convertToUTC('2025-05-02T14:30', iata)).toThrow(UnknownAirportError);
+    }
+  );
 
   it('throws InvalidTimestampError for malformed timestamp', () => {
     expect(() => convertToUTC('not-a-timestamp', 'JFK')).toThrow(InvalidTimestampError);
@@ -61,23 +60,18 @@ describe('convertToUTC', () => {
       expect(() => convertToUTC('2025-05-02T14:30', 'JFK')).toThrow(InvalidTimestampError);
     });
 
-    it('returns the last UTC candidate if offset solving does not converge within the loop budget', () => {
+    it('rejects a local time when offset solving does not converge', () => {
       tzOffsetMock
         .mockReturnValueOnce(60)
         .mockReturnValueOnce(0)
         .mockReturnValueOnce(60)
         .mockReturnValueOnce(0);
-      expect(convertToUTC('2025-05-02T14:30', 'JFK')).toBe('2025-05-02T14:30:00Z');
+      expect(() => convertToUTC('2025-05-02T14:30', 'JFK')).toThrow(InvalidTimestampError);
     });
   });
 });
 
 describe('convertLocalToUTCByZone', () => {
-  beforeEach(() => {
-    tzOffsetMock.mockReset();
-    tzOffsetMock.mockImplementation(realDateFnsTz.tzOffset);
-  });
-
   it('converts London local time to UTC', () => {
     expect(convertLocalToUTCByZone('2025-05-02T14:30:00', 'Europe/London')).toBe(
       '2025-05-02T13:30:00Z'
@@ -157,6 +151,13 @@ describe('convertLocalToUTCByZone', () => {
   });
 
   describe('error branches', () => {
+    it('reports an unstable offset as an invalid timestamp in a valid zone', () => {
+      tzOffsetMock.mockImplementation((_, date) => (date.getUTCHours() === 14 ? 60 : 0));
+      expect(() => convertLocalToUTCByZone('2025-05-02T14:30', 'UTC')).toThrow(
+        InvalidTimestampError
+      );
+    });
+
     it('throws UnknownTimezoneError if tzOffset throws for valid zone', () => {
       tzOffsetMock.mockImplementation(() => {
         throw new RangeError('forced');
@@ -176,6 +177,25 @@ describe('convertLocalToUTCByZone', () => {
 });
 
 describe('convertToUTC DST handling', () => {
+  it.each([
+    ['ADL', '2026-10-04T02:15'],
+    ['BHQ', '2026-04-05T02:00'],
+    ['LDH', '2026-10-04T02:29:59'],
+    ['YYT', '2026-11-01T01:15']
+  ])('rejects skipped or repeated local time at %s (%s)', (iata, local) => {
+    expect(() => convertToUTC(local, iata)).toThrow(InvalidTimestampError);
+  });
+
+  it.each([
+    ['ADL', '2026-10-04T01:59:59', '2026-10-03T16:29:59Z'],
+    ['ADL', '2026-10-04T03:15', '2026-10-03T16:45:00Z'],
+    ['BHQ', '2026-04-05T03:00', '2026-04-04T17:30:00Z'],
+    ['LDH', '2026-10-04T02:30', '2026-10-03T15:30:00Z'],
+    ['YYT', '2026-11-01T02:00', '2026-11-01T05:30:00Z']
+  ])('converts valid local time at %s (%s)', (iata, local, utc) => {
+    expect(convertToUTC(local, iata)).toBe(utc);
+  });
+
   it('rejects nonexistent local airport times during DST spring-forward transitions', () => {
     expect(() => convertToUTC('2025-03-09T02:30', 'JFK')).toThrow(InvalidTimestampError);
     expect(() => convertToUTC('2025-03-30T01:30', 'LHR')).toThrow(InvalidTimestampError);
