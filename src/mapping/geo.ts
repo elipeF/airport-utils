@@ -1,6 +1,6 @@
 // generated — do not edit
 // Source: https://raw.githubusercontent.com/opentraveldata/opentraveldata/master/opentraveldata/optd_por_public.csv
-// Source SHA-256: 68903eeba35dfd0aba257fb32ccea791a283e29c118b3dcfa4450a2445bbd77b
+// Source SHA-256: 901778a66d04013194af870975328519f8e213bc4ed068bc18cfde466b97abcb
 // Filtered and transformed from Open Travel Data (OPTD); see NOTICE.
 export interface GeoEntry {
   latitude: number;
@@ -33956,7 +33956,7 @@ export const geo: Record<string, GeoEntry> = {
     latitude: 44.70923,
     longitude: 65.59052,
     name: 'Kyzylorda Airport',
-    city: 'Kyzylorda',
+    city: 'Qyzylorda',
     country: 'KZ',
     countryName: 'Kazakhstan',
     continent: 'Asia'
